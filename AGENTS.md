@@ -78,7 +78,7 @@ DocsKit/
 │   │   │   └── jit/       # JIT 上下文渐进式装配
 │   │   └── governance/    # 巡检治理层
 │   │       └── lint/      # 死链、Schema、生命周期、路径守护、重复卡片
-│   └── presets/           # 可选业务预设：中文模板、提示词与诊断文案
+│   └── presets/           # 可选业务预设：中文模板、提示词、诊断文案与章节切分策略
 └── tests/                 # 通用自动化测试用例
 ```
 
@@ -95,12 +95,12 @@ DocsKit/
 | **快照与防重墓碑** | `docskit/snapshot` | `parseSnapshotMeta`<br>`buildSnapshotPath`<br>`cleanUrlKey`<br>`buildTombstoneIndex`<br>`isTombstoneHit`<br>`resolveCardPathCollision` | 声明式解析快照文件名与版本；提供跨平台 URL 核心特征清洗与墓碑账本函数，记录用户放弃/低质素材特征，上游秒级阻断死灰复燃。 |
 | **语法树解析与章节切分** | `docskit/ast` | `parseMarkdownWithAST`<br>`distillMarkdownContent`<br>`normalizeMarkdownContent`<br>`getMarkdownFiles` | 用真正的语法树切分文章章节，代码块里的注释和复杂表格绝不会被切碎切烂；基于 fdir 提供毫秒级跨平台 POSIX 路径扫描。Frontmatter 与排版函数一律走 `docskit/markdown`，ast 不再重复导出。 |
 | **哈希与 0-Token 幂等** | `docskit/hash` | `computeContentHash`<br>`computeMarkdownBodyHash`<br>`calcRawContentSha256`<br>`checkContentIdempotency`<br>`computeShortHash`<br>`computeSha256Hex` | 抹平换行符后纯文本与纯 Markdown 正文 SHA-256 计算；提供 O(1) 纯内存 0-Token 编译前幂等拦截。 |
-| **修改合并与级联去重** | `docskit/patch` | `diffDocumentSections`<br>`applySectionPatch`<br>`evaluateDedupGate`<br>`findFuzzyLexicalMatch`<br>`findMostSimilarVector`<br>`computeNgramSimilarity` | 文档改动时章节比对合并，已删接口打废弃警告；内置四级级联去重门禁（规范化直取、括号核心名提取、Fuse.js 长度比率词形模糊匹配、向量余弦语义池与 N-gram 字符级兜底），严防短词吞并长词。 |
+| **修改合并与级联去重** | `docskit/patch` | `parseSections`<br>`diffDocumentSections`<br>`applySectionPatch`<br>`SectionPolicy`<br>`DEFAULT_SECTION_POLICY`<br>`evaluateDedupGate`<br>`findFuzzyLexicalMatch`<br>`findMostSimilarVector`<br>`computeNgramSimilarity` | 文档改动时章节比对合并，已删接口打废弃警告；章节切分由 `SectionPolicy` 四字段参数化，标题层级、引言命名、原始切片保真与 API 签名检测可按知识库形态组合，默认策略与历史行为逐字等价；内置四级级联去重门禁（规范化直取、括号核心名提取、Fuse.js 长度比率词形模糊匹配、向量余弦语义池与 N-gram 字符级兜底），严防短词吞并长词。 |
 | **混合搜索与高精度特征** | `docskit/sense` | `BM25Engine`<br>`computeLateChunking`<br>`rrfFuseScores`<br>`locateTopSectionsWithLateChunking` | 精确查函数名/错误码 + 语义查大意，结合全局上下文给每个小章节生成高精度向量，秒级精准定位到某一段；支持纯数据序列化持久化（`exportIndex` / `fromIndex`），构建期落盘免二次扫描。 |
 | **前后引用关系图** | `docskit/graph` | `indexBidirectionalGraph`<br>`extractWikilinks`<br>`extractWikiOutboundLinks`<br>`countContentWords`<br>`normalizeWikilinkTarget`<br>`stripAnchor`<br>`stripAlias` | 剥离代码围栏与行内代码精准提取 `[[双链]]` 并清洗锚点/扩展名；自动理清卡片间的双向 1-Hop 拓扑网，提供 CJK+Latin 统一字数统计。 |
 | **文档体检与重复排查** | `docskit/lint` | `auditDirectoryVault`<br>`lintVaultTopology`<br>`auditVaultLifecycle`<br>`loadVaultCardNodes`<br>`isProtectedPath`<br>`evaluateToolCallPathGuard`<br>`findHighSimilarityCardPairs`<br>`analyzeCardLifecycle`<br>`auditSupersedeChain`<br>`checkTitleStemConsistency` | 检查全库死链、孤立卡片与 OKF Schema 格式；提醒过期老卡与人工锁定保护；提供通用只读物理底座拦截门禁；基于 2-gram Dice 与归一化余弦点积计算全库卡片高相似度冗余对，给出合并建议。 |
 | **证据链与声明句** | `docskit/evidence` | `splitAnchorableParagraphs`<br>`buildSourceRefs`<br>`verifySourceRef`<br>`checkClaimCoverage`<br>`mechanicalClaim` | 段落级锚点由确定性函数产出，选段与指纹复算共用同一份输入文本；结论句必须落在原文用词范围内，不通过退回机械首句。 |
-| **业务预设** | `docskit/presets` | `ZH_CN_DISTILL_OPTIONS`<br>`ZH_CN_NORMALIZE_TEXTS`<br>`ZH_CN_JIT_RENDERER`<br>`ZH_CN_SECTION_TEXTS`<br>`ZH_CN_LABELS` | 五个聚合入口，卡片模板、附件清单、提示词和废弃声明收成可注入的适配层，引擎默认不带任何业务语言。 |
+| **业务预设** | `docskit/presets` | `ZH_CN_DISTILL_OPTIONS`<br>`ZH_CN_NORMALIZE_TEXTS`<br>`ZH_CN_JIT_RENDERER`<br>`ZH_CN_SECTION_TEXTS`<br>`ZH_CN_LABELS`<br>`VERSIONED_DOC_SECTIONS`<br>`ATOMIC_CARD_SECTIONS` | 七个聚合入口，卡片模板、附件清单、提示词、废弃声明与两套按能力语义命名的章节切分策略收成可注入的适配层，引擎默认不带任何业务语言。 |
 | **JIT 渐进装配** | `docskit/jit` | `formatAgentJITPrompt` | 提供符合 Karpathy LLM-Wiki 规范的三级装配上下文（指针+摘要 / 深度正文），自动嵌入 1-Hop 依赖与受影响下游，控制 Token 预算。 |
 | **OKF 元数据契约** | `docskit/okf` | `validateOKFMetadata`<br>`createOKFConceptMetadata`<br>`createOKFMetadata`<br>`updateOKFMetadata`<br>`buildOKFConceptCard`<br>`appendCardAttachments`<br>`OKFFrontmatterSchema` | 用 TypeBox 声明卡片 Frontmatter 的字段、枚举与必填约束，统一校验与生成；与 AST 解析分离，避免只做语法解析的调用方被迫加载 Schema 校验库。 |
 
@@ -139,3 +139,4 @@ DocsKit/
 7. **引擎零业务语言**：`src/contracts/`、`src/foundation/` 与 `src/layers/` 方法体禁止出现中文字符串字面量；渲染类函数通过 `texts` 注入模板，诊断类返回值默认给结构化 code，中文句子只待在 `src/presets/`。
 8. **策略数值单一真理源**：阈值、权重、上限与精度只在 `contracts/policy.ts` 的冻结表声明，方法体内不得写 `?? 0.35` 一类字面量默认值，options 覆盖必须在解构处显式完成。
 9. **术语平实统一**：可调用单元一律叫「纯函数」或「函数」，严禁用「算子」「原语」等数学大词包装字符串处理与文件读写；「底座」只用于指目录与模块层。历史提案与思辨留档按取证原则保留当时的原词。
+10. **章节切分策略由消费方显式声明**：`SectionPolicy` 契约与 `DEFAULT_SECTION_POLICY` 放在 `src/contracts/section-policy.ts`，两套命名预设放在 `src/presets/section-policies.ts`。默认值只作向后兼容兜底，项目侧消费 `parseSections` 与 `diffDocumentSections` 时必须按自身知识库形态显式传入对应策略，`diffDocumentSections` 与 `applySectionPatch` 两处须同传，禁止靠隐式默认值锁定行为。

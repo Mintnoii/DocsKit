@@ -148,10 +148,17 @@ export async function buildTeamCard(incoming: string, existing: string | undefin
 
 ## 注入业务文案
 
-引擎默认输出中性结构。要得到中文卡片模板、附件清单、JIT 提示词和废弃声明，从 `docskit/presets` 注入。
+引擎默认输出中性结构。要得到中文卡片模板、附件清单、JIT 提示词和废弃声明，从 `docskit/presets` 注入。章节切分策略另有一组按能力语义命名的预设，直接消费 `docskit/patch` 的章节函数时按知识库形态显式传入。
 
 ```ts
-import { ZH_CN_DISTILL_OPTIONS, ZH_CN_NORMALIZE_TEXTS, ZH_CN_SECTION_TEXTS, ZH_CN_JIT_RENDERER } from "docskit/presets";
+import {
+  ZH_CN_DISTILL_OPTIONS,
+  ZH_CN_NORMALIZE_TEXTS,
+  ZH_CN_SECTION_TEXTS,
+  ZH_CN_JIT_RENDERER,
+  VERSIONED_DOC_SECTIONS,
+} from "docskit/presets";
+import { diffDocumentSections, applySectionPatch } from "docskit/patch";
 
 const result = await runPipeline(raw, {
   title,
@@ -164,9 +171,18 @@ const result = await runPipeline(raw, {
 });
 
 const jit = formatAgentJITPrompt(query, matches, { render: ZH_CN_JIT_RENDERER });
+
+// 团队方案知识库：三个章节函数同传一套策略，避免引言命名对不上
+const diff = diffDocumentSections(oldCard, incoming, "", ZH_CN_SECTION_TEXTS, VERSIONED_DOC_SECTIONS);
+const patched = applySectionPatch(oldCard, diff, {
+  texts: ZH_CN_SECTION_TEXTS,
+  policy: VERSIONED_DOC_SECTIONS,
+});
 ```
 
 不注入时 `distillMarkdownContent` 只输出标题、原文章节、表格与代码块，`evaluateDedupGate` 的 `reason` 返回 `exact_title_hit` 一类 code。策略数值集中在 `src/contracts/policy.ts`，要调阈值就在 options 里覆盖。
+
+章节切分策略与文案契约正交，`SectionTexts` 管中文句子，`SectionPolicy` 管结构规则。两个预设按能力语义命名，`VERSIONED_DOC_SECTIONS` 给版本迭代的长文档，`ATOMIC_CARD_SECTIONS` 给一页一概念的卡片库。项目侧必须把策略显式传给 `parseSections` 与 `diffDocumentSections`，并在 `applySectionPatch` 的 options 里同传，三处不一致会让引言命名对不上。默认值只作向后兼容兜底。`runPipeline` 目前走默认策略，把策略接进流水线属于 `openspec/changes/configurable-section-chunking/` 的后续任务。
 
 ## 交付前自检
 

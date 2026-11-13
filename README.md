@@ -167,13 +167,13 @@ DocsKit 遵循细粒度按需导入原则，消费方直接从 `docskit/<子路�
 | **`docskit/numeric`** | `cosineSimilarityVectors`<br>`computeTextNgramSimilarity`<br>`computeBigramDiceSimilarity`<br>`normalizeVector` | **全库唯一数值计算底座**。<br>收敛字符级 N-gram、余弦距离、L2 归一化与 2-gram Dice，杜绝同名概念多套数值结果。 |
 | **`docskit/hash`** | `computeMarkdownBodyHash`<br>`calcRawContentSha256`<br>`checkContentIdempotency`<br>`computeShortHash`<br>`computeSha256Hex` | **哈希与 0-Token 幂等门禁**。<br>抹平换行符后计算纯文本与正文 SHA-256，在 LLM 调用前提供 $O(1)$ 纯内存幂等短路。 |
 | **`docskit/ast`** | `normalizeMarkdownContent`<br>`parseMarkdownWithAST`<br>`distillMarkdownContent`<br>`getMarkdownFiles` | **语法树解析与章节切块**。<br>基于 MDAST 提纯文章结构，杜绝代码注释和表格被粗暴截断；基于 `fdir` 提供毫秒级文件扫描。 |
-| **`docskit/patch`** | `diffDocumentSections`<br>`applySectionPatch`<br>`evaluateDedupGate`<br>`findFuzzyLexicalMatch`<br>`findMostSimilarVector` | **修改合并与级联去重**。<br>文档改动时章节比对合并，已删接口打废弃警告；内置长度比率、Fuse.js、向量余弦与字符级四级去重防线。 |
+| **`docskit/patch`** | `parseSections`<br>`diffDocumentSections`<br>`applySectionPatch`<br>`SectionPolicy`<br>`DEFAULT_SECTION_POLICY`<br>`evaluateDedupGate`<br>`findFuzzyLexicalMatch`<br>`findMostSimilarVector` | **修改合并与级联去重**。<br>文档改动时章节比对合并，已删接口打废弃警告；章节切分由 `SectionPolicy` 四字段参数化，内置长度比率、Fuse.js、向量余弦与字符级四级去重防线。 |
 | **`docskit/snapshot`** | `buildSnapshotPath`<br>`parseSnapshotMeta`<br>`isVersionNewer`<br>`sanitizeFileName`<br>`isTombstoneHit`<br>`resolveCardPathCollision` | **快照路径与防重墓碑**。<br>声明式解构分类、标题与版本；提供跨平台文件名清洗、并存卡片路径仲裁与放弃素材墓碑阻断。 |
 | **`docskit/sense`** | `BM25Engine`<br>`computeLateChunking`<br>`rrfFuseScores`<br>`executeHybridRankPipeline`<br>`createReranker` | **混合检索与持久化索引**。<br>驼峰+中文 2-Gram 稀疏检索；支持倒排表 JSON 序列化持久化；提供 Late Chunking 与 Cross-Encoder 重排。 |
 | **`docskit/graph`** | `extractWikilinks`<br>`extractWikiOutboundLinks`<br>`indexBidirectionalGraph`<br>`normalizeWikilinkTarget`<br>`stripAnchor`<br>`stripAlias`<br>`countContentWords` | **引用图谱与中英字数统计**。<br>剥离代码围栏精准提取 `[[双链]]`；自动编织卡片间的双向 1-Hop 拓扑图，提供 CJK+Latin 统一字数统计。 |
 | **`docskit/lint`** | `lintVaultTopology`<br>`auditDirectoryVault`<br>`isProtectedPath`<br>`evaluateToolCallPathGuard`<br>`auditVaultLifecycle`<br>`findHighSimilarityCardPairs`<br>`auditSupersedeChain`<br>`checkTitleStemConsistency` | **文档巡检与物理底座守护**。<br>全库死链、孤岛与 OKF Schema 巡检；提供 Agent 工具调用只读目录拦截；提供陈旧卡片与重复卡片排查。 |
 | **`docskit/evidence`** | `splitAnchorableParagraphs`<br>`buildSourceRefs`<br>`verifySourceRef`<br>`checkClaimCoverage`<br>`mechanicalClaim` | **证据链与声明句覆盖校验**。<br>段落级锚点确定性切分与短哈希指纹复算；结论句 2-Gram 覆盖校验，不达标退回机械首句。 |
-| **`docskit/presets`** | `ZH_CN_DISTILL_OPTIONS`<br>`ZH_CN_NORMALIZE_TEXTS`<br>`ZH_CN_JIT_RENDERER`<br>`ZH_CN_SECTION_TEXTS`<br>`ZH_CN_LABELS` | **可选中文业务预设**。<br>提供 IPO 建模模板、附件清单、JIT 提示词与废弃声明，保持引擎层 100% 零业务中文纯度。 |
+| **`docskit/presets`** | `ZH_CN_DISTILL_OPTIONS`<br>`ZH_CN_NORMALIZE_TEXTS`<br>`ZH_CN_JIT_RENDERER`<br>`ZH_CN_SECTION_TEXTS`<br>`ZH_CN_LABELS`<br>`VERSIONED_DOC_SECTIONS`<br>`ATOMIC_CARD_SECTIONS` | **可选业务预设**。<br>提供 IPO 建模模板、附件清单、JIT 提示词、废弃声明与两套按能力语义命名的章节切分策略，保持引擎层 100% 零业务语言。 |
 | **`docskit/jit`** | `formatAgentJITPrompt` | **JIT 上下文渐进装配**。<br>提供符合 Karpathy LLM-Wiki 规范的三级装配上下文（指针+摘要 / 深度正文），严格控制 Token 预算。 |
 | **`docskit/okf`** | `createOKFMetadata`<br>`validateOKFMetadata`<br>`updateOKFMetadata`<br>`buildOKFConceptCard`<br>`OKFFrontmatterSchema` | **OKF 元数据契约**。<br>基于 TypeBox 声明卡片 Frontmatter 的字段、枚举与强校验规则，支持增量补丁合并与集合去重。 |
 | **`docskit/pipeline`** | `runPipeline` | **四阶段编译流水线**。<br>将清洗、门禁、提纯对账、元数据封装等各阶段串联为开箱即用的声明式编译引擎。 |
@@ -192,6 +192,8 @@ DocsKit 通用计算引擎 ┤
 
 - **个人原子知识库（提纯型）**：素材多为外部深度长文与思考碎片。主链路走 `distill`（IPO 机制建模抽取），配合级联去重门禁避免将同一概念存为多张碎片卡片。
 - **团队方案知识库（对账型）**：方案按修订版本反复同步。主链路走 `patch`（章节差量合并），保留已有卡片正文，若检测到接口删除自动在卡片注入废弃警告，且人工审定卡片（`lock: human`）具备强写入保护。
+
+两类知识库直接消费 `docskit/patch` 时按策略显式传参：团队型传 `VERSIONED_DOC_SECTIONS`（H2 与 H3 独立成节、引言命名、启用接口废弃检测），个人型传 `ATOMIC_CARD_SECTIONS`（只切 H2、引言归 leading、保留原始切片）。默认值只作向后兼容兜底，`diffDocumentSections` 与 `applySectionPatch` 两处须同传。`runPipeline` 目前仍走默认策略，把策略接进流水线属于后续提案，见 `openspec/changes/configurable-section-chunking/`。
 
 > 📖 **可运行的端到端搭建配方**：完整代码示例、差异对照表与交付前自检清单详见 [`docs/BUILDING-VAULTS.md`](docs/BUILDING-VAULTS.md)。
 

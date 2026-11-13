@@ -11,6 +11,7 @@ import { parseMarkdownSafely } from "../../../contracts/markdown";
 import { POLICY } from "../../../contracts/policy";
 import { offsetOf, positioned } from "../../ingest/ast/position";
 import type { SectionTexts } from "../../../contracts/texts";
+import { DEFAULT_SECTION_POLICY, type SectionPolicy } from "../../../contracts/section-policy";
 
 interface MdastDeps {
   readonly fromMarkdown: typeof import("mdast-util-from-markdown").fromMarkdown;
@@ -80,10 +81,13 @@ export interface ApplyPatchOptions {
   readonly appendDeprecatedWarning?: boolean;
   readonly revisionTag?: string;
   readonly texts?: SectionTexts;
+  readonly policy?: SectionPolicy;
 }
 
-const isIntro = (title: string, texts: SectionTexts): boolean =>
-  texts.introKeywords.some((keyword) => title.includes(keyword));
+const isIntro = (title: string, texts: SectionTexts, policy: SectionPolicy): boolean =>
+  policy.introNaming === "leading"
+    ? title === ""
+    : texts.introKeywords.some((keyword) => title.includes(keyword));
 /** 剔除所有空白字符（包括空格、制表符、换行），用于纯内容实质等价性比对 */
 const compact = (text: string): string => text.replace(/\s+/g, "");
 const apiNamesOf = (text: string): readonly string[] => text.match(API_PATTERN) ?? [];
@@ -91,7 +95,11 @@ const asMap = (sections: readonly SectionBlock[]): Map<string, SectionBlock> =>
   new Map(sections.map((section) => [section.title, section]));
 
 /** @example parseSections("## A\n内容") → [{ title: "## A", content: "内容", level: 2 }] */
-export function parseSections(markdown: string, texts: SectionTexts = NEUTRAL_TEXTS): SectionBlock[] {
+export function parseSections(
+  markdown: string,
+  texts: SectionTexts = NEUTRAL_TEXTS,
+  policy: SectionPolicy = DEFAULT_SECTION_POLICY
+): SectionBlock[] {
   const { body } = parseMarkdownSafely(markdown);
   if (!body) return [];
 
@@ -100,23 +108,28 @@ export function parseSections(markdown: string, texts: SectionTexts = NEUTRAL_TE
     extensions: [gfm()],
     mdastExtensions: [gfmFromMarkdown()],
   });
-  // 仅切分二级 (depth=2, ##) 与三级 (depth=3, ###) 标题作为可对账独立章节
+  // 章节边界层级由策略给出，默认 H2 与 H3
   const headings = positioned(selectAll(SELECTORS.heading, tree) as Heading[])
-    .filter((heading) => heading.depth === 2 || heading.depth === 3);
+    .filter((heading) => policy.headingLevels.some((level) => level === heading.depth));
 
   const firstHeading = first(headings);
   const introEnd = firstHeading ? offsetOf(firstHeading.position.start) : body.length;
   const intro = body.slice(0, introEnd).trim();
-  // 章节起始前的引言前言，默认归属为 Introduction 章节块（深度级别 2）
+  // 章节起始前的引言前言，命名方式由策略给出
   const introBlocks: readonly SectionBlock[] = intro
-    ? [{ title: texts.introTitle, level: 2, content: intro, rawText: intro }]
+    ? [{ title: policy.introNaming === "named" ? texts.introTitle : "", level: 2, content: intro, rawText: intro }]
     : [];
 
   const sectionBlocks: readonly SectionBlock[] = headings.map((heading, idx) => {
     const title = body.slice(offsetOf(heading.position.start), offsetOf(heading.position.end)).trim();
     const end = headings[idx + 1] ? offsetOf(headings[idx + 1].position.start) : body.length;
     const rawText = body.slice(offsetOf(heading.position.end), end);
-    return { title, level: heading.depth, content: rawText.trim(), rawText };
+    return {
+      title,
+      level: heading.depth,
+      content: policy.preserveRawText ? rawText : rawText.trim(),
+      rawText,
+    };
   });
 
   return [...introBlocks, ...sectionBlocks];
@@ -127,15 +140,16 @@ export function diffDocumentSections(
   oldMarkdown: string,
   newMarkdown: string,
   _docTitle = "",
-  texts: SectionTexts = NEUTRAL_TEXTS
+  texts: SectionTexts = NEUTRAL_TEXTS,
+  policy: SectionPolicy = DEFAULT_SECTION_POLICY
 ): SectionDiffResult {
-  const oldSections = parseSections(oldMarkdown, texts);
-  const newSections = parseSections(newMarkdown, texts);
+  const oldSections = parseSections(oldMarkdown, texts, policy);
+  const newSections = parseSections(newMarkdown, texts, policy);
   const newMap = asMap(newSections);
   const oldMap = asMap(oldSections);
 
   const removed = oldSections
-    .filter((section) => !isIntro(section.title, texts) && !newMap.has(section.title))
+    .filter((section) => !isIntro(section.title, texts, policy) && !newMap.has(section.title))
     .map((section): SectionDiffItem => ({
       title: section.title,
       type: "DEPRECATED",
@@ -144,7 +158,7 @@ export function diffDocumentSections(
     }));
 
   const changed = oldSections
-    .filter((section) => !isIntro(section.title, texts) && newMap.has(section.title))
+    .filter((section) => !isIntro(section.title, texts, policy) && newMap.has(section.title))
     .map((section) => {
       const incoming = newMap.get(section.title);
       assert(incoming, "section_map_missing");
@@ -153,7 +167,9 @@ export function diffDocumentSections(
     .filter(({ section, incoming }) => compact(section.content) !== compact(incoming.content))
     .map(({ section, incoming }): SectionDiffItem => {
       const incomingApis = apiNamesOf(incoming.content);
-      const removedApis = apiNamesOf(section.content).filter((api) => !incomingApis.includes(api));
+      const removedApis = policy.detectRemovedApis
+        ? apiNamesOf(section.content).filter((api) => !incomingApis.includes(api))
+        : [];
       return removedApis.length > 0
         ? {
             title: section.title,
@@ -172,7 +188,7 @@ export function diffDocumentSections(
     });
 
   const added = newSections
-    .filter((section) => !isIntro(section.title, texts) && !oldMap.has(section.title))
+    .filter((section) => !isIntro(section.title, texts, policy) && !oldMap.has(section.title))
     .map((section): SectionDiffItem => ({
       title: section.title,
       type: "ADDED",
@@ -203,10 +219,11 @@ export function applySectionPatch(
     appendDeprecatedWarning = true,
     revisionTag = POLICY.section.defaultRevision,
     texts = NEUTRAL_TEXTS,
+    policy = DEFAULT_SECTION_POLICY,
   } = options;
   const patches = new Map(diffResult.modifiedSections.map((item) => [item.title, item]));
 
-  const retained = parseSections(oldCardRaw, texts).map((section): string | null => {
+  const retained = parseSections(oldCardRaw, texts, policy).map((section): string | null => {
     const patch = patches.get(section.title);
     if (!patch || patch.type === "ADDED") return `${section.title}\n\n${section.content}\n`;
     if (patch.type === "UPDATED") return `${section.title}\n\n${patch.newContent}\n`;
