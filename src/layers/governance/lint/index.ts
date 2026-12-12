@@ -6,3 +6,4 @@ export * from "./topology";
 export * from "./vault-auditor";
 export * from "./supersede";
 export * from "./identity";
+export * from "./outlinks";

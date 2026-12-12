@@ -41,6 +41,14 @@ export const POLICY = Object.freeze({
   }),
 
   /**
+   * 拓扑与卡片出链治理策略 (governance/lint/outlinks.ts)
+   */
+  lint: Object.freeze({
+    /** 概念卡出链健康上限阈值（超过 8 条建议收敛） */
+    maxOutlinks: 8,
+  }),
+
+  /**
    * AST 结构提取与卡片提纯策略 (ingest/ast/distiller.ts, presets/zh-cn.ts)
    *
    * 【为什么设置提取上限，而不是无脑全存？】
