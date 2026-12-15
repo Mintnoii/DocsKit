@@ -1,6 +1,5 @@
 /** 声明句的证据覆盖校验与机械兜底，模型结论必须落在原文用词范围内 */
 
-import { unique } from "radash";
 import { cleanTextForVector } from "../../../foundation/numeric";
 import {
   resolveEvidenceOptions,
@@ -8,23 +7,21 @@ import {
   type EvidenceOptions,
 } from "./contracts";
 
+const LATIN_TOKEN_RE = /[a-z][a-z0-9_]*[0-9]|[a-z0-9]+/g;
+const FIRST_SENTENCE_RE = /^([^。！？\n]+[。！？])/;
+
 /**
  * 将规范化文本切解为相邻 2-Gram 字符组集合，用于计算字符覆盖率
  */
-const bigramSet = (normalized: string): ReadonlySet<string> => {
-  const chars = [...normalized];
-  // 提取两两相邻字符形成 2-Gram
-  return new Set(chars.slice(0, -1).map((char, idx) => `${char}${chars[idx + 1]}`));
+const bigramSet = (normalized: string): Set<string> => {
+  const set = new Set<string>();
+  let prev = "";
+  for (const ch of normalized) {
+    if (prev) set.add(`${prev}${ch}`);
+    prev = ch;
+  }
+  return set;
 };
-
-/**
- * 提取文本中的拉丁标识符/英文单词（如下划线变量名、混合数字标识等）
- * 正则 `/[a-z][a-z0-9_]*[0-9]|[a-z0-9]+/g`：优先匹配带下划线或数字的复合变量名（如 `token_2`），兜底匹配常规英文数字单词
- */
-const latinTokens = (text: string, minLength: number): readonly string[] =>
-  unique(text.toLowerCase().match(/[a-z][a-z0-9_]*[0-9]|[a-z0-9]+/g) ?? []).filter(
-    (token) => token.length >= minLength
-  );
 
 /** 字组覆盖率达标且拉丁词全命中才算原文撑得住结论 */
 export const checkClaimCoverage = (
@@ -42,13 +39,27 @@ export const checkClaimCoverage = (
   }
 
   const quoteGrams = bigramSet(normalizedQuote);
-  const claimGrams = [...bigramSet(normalizedClaim)];
-  const coverage = claimGrams.length === 0
-    ? 1
-    : claimGrams.filter((gram) => quoteGrams.has(gram)).length / claimGrams.length;
-  const missingLatinTokens = latinTokens(claim, resolved.minLatinTokenLength).filter(
-    (token) => !normalizedQuote.includes(token)
-  );
+  const claimGrams = bigramSet(normalizedClaim);
+  let coverage = 1;
+  if (claimGrams.size > 0) {
+    let hit = 0;
+    for (const gram of claimGrams) {
+      if (quoteGrams.has(gram)) hit++;
+    }
+    coverage = hit / claimGrams.size;
+  }
+
+  const loweredClaim = claim.toLowerCase();
+  const seenTokens = new Set<string>();
+  const missingLatinTokens: string[] = [];
+  LATIN_TOKEN_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = LATIN_TOKEN_RE.exec(loweredClaim)) !== null) {
+    const token = match[0];
+    if (token.length < resolved.minLatinTokenLength || seenTokens.has(token)) continue;
+    seenTokens.add(token);
+    if (!normalizedQuote.includes(token)) missingLatinTokens.push(token);
+  }
 
   return {
     coverage,
@@ -64,7 +75,7 @@ export const checkClaimCoverage = (
 export const mechanicalClaim = (quote: string, options: EvidenceOptions = {}): string => {
   const resolved = resolveEvidenceOptions(options);
   // 提取首个以中文标点（。！？）结束的单句
-  const matched = /^([^。！？\n]+[。！？])/.exec(quote);
+  const matched = FIRST_SENTENCE_RE.exec(quote);
   const sentence = matched ? matched[1] : quote;
   return sentence.length <= resolved.maxClaimLength
     ? sentence

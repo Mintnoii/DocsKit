@@ -5,8 +5,12 @@
  */
 
 import Fuse from "fuse.js";
-import { max } from "radash";
-import { cleanTextForVector, computeNgramSimilarity, cosineSimilarityVectors } from "../../../foundation/numeric";
+import {
+  buildNgramProfile,
+  cleanTextForVector,
+  computeNgramProfileSimilarity,
+  cosineSimilarityVectors,
+} from "../../../foundation/numeric";
 import { POLICY } from "../../../contracts/policy";
 
 export interface DedupCandidateItem {
@@ -74,29 +78,16 @@ export function findMostSimilarVector(
   queryVector: readonly number[],
   pool: Readonly<Record<string, readonly number[]>> | ReadonlyMap<string, number[]>
 ): { readonly name: string; readonly score: number } | null {
-  const entries = pool instanceof Map ? [...pool.entries()] : Object.entries(pool);
-  const scored = entries.map(([name, vector]) => ({
-    name,
-    score: cosineSimilarityVectors(queryVector, vector),
-  }));
-  return max(scored, (entry) => entry.score) ?? null;
+  const entries = pool instanceof Map ? pool.entries() : Object.entries(pool);
+  let best: { readonly name: string; readonly score: number } | null = null;
+  for (const [name, vector] of entries) {
+    const score = cosineSimilarityVectors(queryVector, vector);
+    if (best === null || score > best.score) {
+      best = { name, score };
+    }
+  }
+  return best;
 }
-
-const similarityOf = <T extends DedupCandidateItem>(candidate: DedupCandidateItem, item: T): number => {
-  const titleSim = computeNgramSimilarity(candidate.title, item.title);
-  const lexical = Math.max(
-    titleSim,
-    ...(item.aliases ?? []).map((alias) => computeNgramSimilarity(candidate.title, alias)),
-    0
-  );
-  const summarySim = candidate.summary && item.summary
-    ? computeNgramSimilarity(candidate.summary, item.summary)
-    : 0;
-  return Math.max(
-    lexical,
-    titleSim * POLICY.dedup.lexicalWeight + summarySim * POLICY.dedup.summaryWeight
-  );
-};
 
 /** 通用概念/文档级联去重判定门禁 */
 export function evaluateDedupGate<T extends DedupCandidateItem>(
@@ -107,18 +98,23 @@ export function evaluateDedupGate<T extends DedupCandidateItem>(
   const { threshold = POLICY.dedup.threshold } = options;
   const candidateKey = normalizeConceptKey(candidate.title);
 
-  const exactHit = existingItems.find((item) =>
-    normalizeConceptKey(item.title) === candidateKey ||
-    item.aliases?.some((alias) => normalizeConceptKey(alias) === candidateKey)
-  );
-  if (exactHit) {
-    const isTitleHit = normalizeConceptKey(exactHit.title) === candidateKey;
-    return {
-      action: "MERGE_PATCH",
-      matchedItem: exactHit,
-      similarity: 1,
-      reason: isTitleHit ? "exact_title_hit" : "alias_hit",
-    };
+  for (const item of existingItems) {
+    if (normalizeConceptKey(item.title) === candidateKey) {
+      return {
+        action: "MERGE_PATCH",
+        matchedItem: item,
+        similarity: 1,
+        reason: "exact_title_hit",
+      };
+    }
+    if (item.aliases?.some((alias) => normalizeConceptKey(alias) === candidateKey)) {
+      return {
+        action: "MERGE_PATCH",
+        matchedItem: item,
+        similarity: 1,
+        reason: "alias_hit",
+      };
+    }
   }
 
   const fuzzyMatched = findFuzzyLexicalMatch(candidate.title, existingItems);
@@ -131,15 +127,39 @@ export function evaluateDedupGate<T extends DedupCandidateItem>(
     };
   }
 
-  const scored = existingItems.map((item) => ({ item, similarity: similarityOf(candidate, item) }));
-  const best = max(scored, (entry) => entry.similarity);
-  const topScore = best?.similarity ?? 0;
+  const candidateTitleProfile = buildNgramProfile(candidate.title);
+  const candidateSummaryProfile = candidate.summary ? buildNgramProfile(candidate.summary) : null;
+  let bestItem: T | undefined;
+  let topScore = 0;
+
+  for (const item of existingItems) {
+    const titleSim = computeNgramProfileSimilarity(candidateTitleProfile, buildNgramProfile(item.title));
+    let lexical = titleSim;
+    if (item.aliases) {
+      for (const alias of item.aliases) {
+        const aliasSim = computeNgramProfileSimilarity(candidateTitleProfile, buildNgramProfile(alias));
+        if (aliasSim > lexical) lexical = aliasSim;
+      }
+    }
+    const summarySim = candidateSummaryProfile && item.summary
+      ? computeNgramProfileSimilarity(candidateSummaryProfile, buildNgramProfile(item.summary))
+      : 0;
+    const similarity = Math.max(
+      lexical,
+      titleSim * POLICY.dedup.lexicalWeight + summarySim * POLICY.dedup.summaryWeight
+    );
+    if (bestItem === undefined || similarity > topScore) {
+      bestItem = item;
+      topScore = similarity;
+    }
+  }
+
   const precision = POLICY.dedup.scorePrecision;
 
-  return best && topScore >= threshold
+  return bestItem && topScore >= threshold
     ? {
         action: "MERGE_PATCH",
-        matchedItem: best.item,
+        matchedItem: bestItem,
         similarity: Number(topScore.toFixed(precision)),
         reason: "threshold_hit",
       }

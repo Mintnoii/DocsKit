@@ -99,11 +99,16 @@ export function indexBidirectionalGraph<
     : cardsInput.map((card) => [keyOf(card), card] as const);
 
   const inbound = new Map<string, string[]>();
-  entries.forEach(([, card]) => {
-    (card.outboundLinks ?? []).forEach((targetTitle) => {
-      inbound.set(targetTitle, [...(inbound.get(targetTitle) ?? []), keyOf(card)]);
-    });
-  });
+  for (const [, card] of entries) {
+    const outbounds = card.outboundLinks;
+    if (!outbounds) continue;
+    const sourceKey = keyOf(card);
+    for (const targetTitle of outbounds) {
+      const existing = inbound.get(targetTitle);
+      if (existing) existing.push(sourceKey);
+      else inbound.set(targetTitle, [sourceKey]);
+    }
+  }
 
   return new Map(
     entries.map(([key, card]) => [

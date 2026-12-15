@@ -1,5 +1,4 @@
 import { basename, normalize } from "pathe";
-import { sift, unique } from "radash";
 import { POLICY } from "../../../contracts/policy";
 import { normalizeWikilinkTarget } from "../../../foundation/wikilink";
 
@@ -53,42 +52,44 @@ export const auditCardOutlinkDensity = (
   options?: { readonly maxOutlinks?: number }
 ): readonly CardOutlinkDensityIssue[] => {
   const threshold = options?.maxOutlinks ?? POLICY.lint.maxOutlinks;
+  const issues: CardOutlinkDensityIssue[] = [];
 
-  return sift(
-    nodes.map((node) => {
-      const bodyTargetSet = new Set(
-        (node.bodyWikilinks ?? []).map(normalizeStemKey).filter(Boolean)
-      );
+  for (const node of nodes) {
+    const bodyTargetSet = new Set<string>();
+    const allOutlinks = new Set<string>();
+    const unsupportedSet = new Set<string>();
 
-      const relationTargets = (node.relationLinks ?? []).map(normalizeStemKey).filter(Boolean);
-
-      // 全部去重后的唯一有效出链
-      const allOutlinks = unique(
-        sift([
-          ...(node.outboundLinks ?? []).map(normalizeStemKey),
-          ...relationTargets,
-          ...Array.from(bodyTargetSet),
-        ])
-      );
-
-      // 关系层有、但正文未支撑的目标
-      const unsupportedTargets = unique(
-        relationTargets.filter((rel) => !bodyTargetSet.has(rel))
-      );
-
-      const isOverloaded = allOutlinks.length > threshold;
-
-      if (!isOverloaded && unsupportedTargets.length === 0) {
-        return null;
+    for (const link of node.bodyWikilinks ?? []) {
+      const key = normalizeStemKey(link);
+      if (key) {
+        bodyTargetSet.add(key);
+        allOutlinks.add(key);
       }
+    }
 
-      return {
-        filePath: normalize(node.filePath),
-        totalOutlinks: allOutlinks.length,
-        threshold,
-        isOverloaded,
-        unsupportedTargets,
-      };
-    })
-  );
+    for (const link of node.outboundLinks ?? []) {
+      const key = normalizeStemKey(link);
+      if (key) allOutlinks.add(key);
+    }
+
+    for (const link of node.relationLinks ?? []) {
+      const key = normalizeStemKey(link);
+      if (!key) continue;
+      allOutlinks.add(key);
+      if (!bodyTargetSet.has(key)) unsupportedSet.add(key);
+    }
+
+    const isOverloaded = allOutlinks.size > threshold;
+    if (!isOverloaded && unsupportedSet.size === 0) continue;
+
+    issues.push({
+      filePath: normalize(node.filePath),
+      totalOutlinks: allOutlinks.size,
+      threshold,
+      isOverloaded,
+      unsupportedTargets: [...unsupportedSet],
+    });
+  }
+
+  return issues;
 };

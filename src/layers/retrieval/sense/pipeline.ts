@@ -3,10 +3,8 @@ import { sort, tryit, unique } from "radash";
 import { computeSha256Hex } from "../../../foundation/hash";
 import { collapseWhitespace } from "../../../contracts/markdown";
 import {
-  cleanTextForVector,
-  buildNgramVocabulary,
-  textToNgramVector,
-  cosineSimilarityVectors,
+  buildNgramProfile,
+  computeQueryProjectedNgramSimilarity,
 } from "../../../foundation/numeric";
 import { rrfFuseScores } from "./rrf";
 import { createReranker, type RerankConfig, type RerankOutput } from "./reranker";
@@ -98,18 +96,14 @@ export function rankDocumentsByNgramVector<T extends HybridSearchableDocument>(
   query: string,
   docs: readonly T[]
 ): Array<{ id: string; score: number }> {
-  const cleanQ = cleanTextForVector(query);
-  if (!cleanQ || docs.length === 0) return docs.map((doc) => ({ id: doc.id, score: 0 }));
-
-  const vocabulary = buildNgramVocabulary([cleanQ]);
-  const queryVector = textToNgramVector(cleanQ, vocabulary);
+  const queryProfile = buildNgramProfile(query);
+  if (queryProfile.normSq === 0 || docs.length === 0) {
+    return docs.map((doc) => ({ id: doc.id, score: 0 }));
+  }
 
   const scored = docs.map((doc) => ({
     id: doc.id,
-    score: cosineSimilarityVectors(
-      queryVector,
-      textToNgramVector(cleanTextForVector(doc.searchBody), vocabulary)
-    ),
+    score: computeQueryProjectedNgramSimilarity(queryProfile, doc.searchBody),
   }));
 
   return sort(scored, (entry) => entry.score, true);

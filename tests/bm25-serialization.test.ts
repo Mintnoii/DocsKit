@@ -61,4 +61,47 @@ describe("BM25Engine 序列化与持久化恢复测试套件", () => {
       /invalid_bm25_serialized_version/
     );
   });
+
+  it("重复覆盖同 ID 文档时应清理旧倒排项并保持 docCount 与 avgdl 精确", () => {
+    const incremental = new BM25Engine();
+    incremental.addDocument("doc-1", "AlphaLegacy 旧词条 alpha beta");
+    incremental.addDocument("doc-2", "TypeScript 类型推断指南");
+    incremental.addDocument("doc-1", "GammaFresh 新词条 gamma");
+
+    const clean = new BM25Engine();
+    clean.addDocument("doc-2", "TypeScript 类型推断指南");
+    clean.addDocument("doc-1", "GammaFresh 新词条 gamma");
+
+    assert.equal(incremental.search("AlphaLegacy", 10).length, 0);
+    assert.equal(incremental.exportIndex().docCount, 2);
+    assert.equal(incremental.exportIndex().avgdl, clean.exportIndex().avgdl);
+
+    const incHits = incremental.search("GammaFresh", 10);
+    const cleanHits = clean.search("GammaFresh", 10);
+    assert.equal(incHits.length, 1);
+    assert.equal(incHits[0].id, "doc-1");
+    assert.ok(Math.abs(incHits[0].score - cleanHits[0].score) < 1e-10);
+  });
+
+  it("fromIndex 恢复后继续 addDocument 应保持 totalDocLength 与 avgdl 一致", () => {
+    const base = new BM25Engine();
+    base.addDocument("doc-1", "React 并发渲染");
+    base.addDocument("doc-2", "TypeScript 条件类型");
+
+    const restored = BM25Engine.fromIndex(JSON.parse(JSON.stringify(base.exportIndex())));
+    restored.addDocument("doc-3", "DocsKit 混合检索");
+
+    const clean = new BM25Engine();
+    clean.addDocument("doc-1", "React 并发渲染");
+    clean.addDocument("doc-2", "TypeScript 条件类型");
+    clean.addDocument("doc-3", "DocsKit 混合检索");
+
+    assert.equal(restored.exportIndex().docCount, 3);
+    assert.ok(Math.abs(restored.exportIndex().avgdl - clean.exportIndex().avgdl) < 1e-10);
+
+    const restRes = restored.search("DocsKit", 10);
+    const cleanRes = clean.search("DocsKit", 10);
+    assert.equal(restRes.length, cleanRes.length);
+    assert.ok(Math.abs(restRes[0].score - cleanRes[0].score) < 1e-10);
+  });
 });

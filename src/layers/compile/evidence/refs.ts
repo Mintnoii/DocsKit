@@ -1,6 +1,6 @@
 /** 证据选段与锚点复算，打分与指纹都复用公共底座 */
 
-import { computeTextNgramSimilarity } from "../../../foundation/numeric";
+import { buildNgramProfile, computeNgramProfileSimilarity } from "../../../foundation/numeric";
 import { resolveEvidenceOptions, type AnchorParagraph, type EvidenceOptions, type SourceRef } from "./contracts";
 import { mechanicalClaim } from "./claims";
 import { splitAnchorableParagraphs } from "./paragraphs";
@@ -27,14 +27,20 @@ export const buildSourceRefs = (
   options: EvidenceOptions = {}
 ): readonly SourceRef[] => {
   const resolved = resolveEvidenceOptions(options);
-  const scored: readonly ScoredParagraph[] = paragraphs.map((paragraph) => ({
-    paragraph,
-    score: computeTextNgramSimilarity(query, paragraph.text),
-  }));
+  const queryProfile = buildNgramProfile(query);
+  const scored: ScoredParagraph[] = [];
+  const positive: ScoredParagraph[] = [];
 
-  const positive = scored.filter((item) => item.score > 0).sort(byScoreThenAnchor);
-  const fallback = [...scored].sort(byLengthThenAnchor);
-  const selected = positive.length > 0 ? positive : fallback;
+  for (const paragraph of paragraphs) {
+    const score = computeNgramProfileSimilarity(queryProfile, buildNgramProfile(paragraph.text));
+    const entry: ScoredParagraph = { paragraph, score };
+    scored.push(entry);
+    if (score > 0) positive.push(entry);
+  }
+
+  const selected = positive.length > 0
+    ? positive.sort(byScoreThenAnchor)
+    : scored.sort(byLengthThenAnchor);
 
   return selected.slice(0, resolved.limit).map(({ paragraph }) => ({
     anchor: paragraph.anchor,

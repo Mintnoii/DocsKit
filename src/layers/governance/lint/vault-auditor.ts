@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import { basename, normalize } from "pathe";
 import { parseMarkdownSafely, extractDocumentTitle } from "../../../contracts/markdown";
+import { POLICY } from "../../../contracts/policy";
 import { getMarkdownFiles, type ScanMarkdownFilesOptions } from "../../ingest/ast/scanner";
 import { extractWikiOutboundLinks, indexBidirectionalGraph } from "../../retrieval/graph/index";
 import {
@@ -60,22 +61,27 @@ export async function auditDirectoryVault(
   const rawCards = await loadVaultCardNodes(vaultDir, { exclude: options?.exclude });
   const graph = buildVaultTopologyGraph(rawCards);
 
-  const populatedCards: VaultLintCardItem[] = rawCards.map((card) => ({
-    ...card,
-    backlinks: graph.get(card.title)?.backlinks ?? [],
-  }));
-  const topology = lintVaultTopology(populatedCards);
+  const populatedCards: VaultLintCardItem[] = [];
+  const lifecycleInput: LifecycleCardItem[] = [];
 
-  const lifecycleInput: LifecycleCardItem[] = populatedCards.map((card) => ({
-    title: card.title,
-    filePath: card.filePath,
-    updated: (card.frontmatter?.updated as string) ?? (card.frontmatter?.created as string),
-    created: card.frontmatter?.created as string,
-    status: card.frontmatter?.status as string,
-    outboundCount: card.outboundLinks?.length ?? 0,
-    inboundCount: card.backlinks?.length ?? 0,
-  }));
-  const lifecycle = auditVaultLifecycle(lifecycleInput, { staleDays: options?.staleDays ?? 90 });
+  for (const card of rawCards) {
+    const backlinks = graph.get(card.title)?.backlinks ?? [];
+    populatedCards.push({ ...card, backlinks });
+    lifecycleInput.push({
+      title: card.title,
+      filePath: card.filePath,
+      updated: (card.frontmatter?.updated as string) ?? (card.frontmatter?.created as string),
+      created: card.frontmatter?.created as string,
+      status: card.frontmatter?.status as string,
+      outboundCount: card.outboundLinks?.length ?? 0,
+      inboundCount: backlinks.length,
+    });
+  }
+
+  const topology = lintVaultTopology(populatedCards);
+  const lifecycle = auditVaultLifecycle(lifecycleInput, {
+    staleDays: options?.staleDays ?? POLICY.lifecycle.staleDays,
+  });
 
   return {
     directory: normalize(vaultDir),

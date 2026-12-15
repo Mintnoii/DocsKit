@@ -1,5 +1,8 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import { join } from "pathe";
 import {
   splitAnchorableParagraphs,
   buildSourceRefs,
@@ -8,7 +11,13 @@ import {
   mechanicalClaim,
   DEFAULT_EVIDENCE_OPTIONS,
 } from "../src/layers/compile/evidence/index";
-import { auditSupersedeChain, checkTitleStemConsistency } from "../src/layers/governance/lint/index";
+import {
+  auditCardOutlinkDensity,
+  auditDirectoryVault,
+  auditSupersedeChain,
+  checkTitleStemConsistency,
+} from "../src/layers/governance/lint/index";
+import { POLICY } from "../src/contracts/policy";
 import { resolveCardPathCollision } from "../src/layers/ingest/snapshot/index";
 import { normalizeReadableTitle } from "../src/contracts/markdown";
 import { computeShortHash } from "../src/foundation/hash";
@@ -251,5 +260,92 @@ describe("路径仲裁与标题底座", () => {
     assert.equal(computeShortHash("abc"), computeShortHash("abc"));
     assert.notEqual(computeShortHash("abc"), computeShortHash("abd"));
     assert.equal(computeShortHash("abc", 4), computeShortHash("abc").slice(0, 4));
+  });
+});
+
+describe("目录体检、出链密度与演化链边界", () => {
+  it("auditDirectoryVault 默认使用 POLICY.lifecycle.staleDays 并统计拓扑与陈旧卡片", async (t) => {
+    const tmpDir = await fs.mkdtemp(join(os.tmpdir(), "docskit-vault-audit-"));
+    t.after(async () => {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    });
+
+    const staleMs = (POLICY.lifecycle.staleDays + 15) * 24 * 60 * 60 * 1000;
+    const staleDate = new Date(Date.now() - staleMs).toISOString().slice(0, 10);
+    const freshDate = new Date().toISOString().slice(0, 10);
+
+    await fs.writeFile(
+      join(tmpDir, "alpha.md"),
+      `---\ntitle: Alpha\nstatus: evergreen\nupdated: ${staleDate}\n---\n\n关联 [[Beta]] 与 [[MissingCard]]。\n`,
+      "utf8"
+    );
+    await fs.writeFile(
+      join(tmpDir, "beta.md"),
+      `---\ntitle: Beta\nstatus: developing\nupdated: ${freshDate}\n---\n\n被引用卡片。\n`,
+      "utf8"
+    );
+    await fs.writeFile(
+      join(tmpDir, "orphan.md"),
+      `---\ntitle: Orphan\nstatus: evergreen\nupdated: ${freshDate}\n---\n\n孤立卡片。\n`,
+      "utf8"
+    );
+
+    const report = await auditDirectoryVault(tmpDir);
+    assert.equal(report.totalFiles, 3);
+    assert.equal(report.isHealthy, false);
+    assert.equal(report.topology.brokenLinks.length, 1);
+    assert.equal(report.topology.brokenLinks[0].target, "MissingCard");
+    assert.deepEqual(report.topology.orphanCards, ["Orphan"]);
+    assert.equal(report.lifecycle.evergreenCount, 2);
+    assert.equal(report.lifecycle.developingCount, 1);
+    assert.equal(report.lifecycle.staleCandidates.length, 1);
+    assert.equal(report.lifecycle.staleCandidates[0].title, "Alpha");
+    assert.ok(report.lifecycle.staleCandidates[0].daysSinceUpdate >= POLICY.lifecycle.staleDays);
+
+    const strictReport = await auditDirectoryVault(tmpDir, { staleDays: 3650 });
+    assert.equal(strictReport.lifecycle.staleCandidates.length, 0);
+  });
+
+  it("auditCardOutlinkDensity 精准识别超限出链与关系层悬空目标", () => {
+    const issues = auditCardOutlinkDensity(
+      [
+        {
+          filePath: "wiki/learning/healthy.md",
+          relationLinks: ["[[Alpha#sec|别名]]"],
+          bodyWikilinks: ["[[Alpha]]", "[[Beta]]"],
+        },
+        {
+          filePath: "wiki/learning/overloaded.md",
+          relationLinks: ["[[GhostTarget]]", "[[Target1]]"],
+          bodyWikilinks: ["[[Target1]]", "[[Target2]]", "[[Target3]]", "[[Target4]]"],
+          outboundLinks: ["[[Target5]]"],
+        },
+      ],
+      { maxOutlinks: 4 }
+    );
+
+    assert.equal(issues.length, 1);
+    assert.equal(issues[0].filePath, "wiki/learning/overloaded.md");
+    assert.equal(issues[0].totalOutlinks, 6);
+    assert.equal(issues[0].isOverloaded, true);
+    assert.deepEqual(issues[0].unsupportedTargets, ["ghosttarget"]);
+  });
+
+  it("auditSupersedeChain 同 stem 重复卡片保留首张且正确统计冲突", () => {
+    const cards = [
+      { stem: "dup", title: "首张卡", status: "deprecated", conflict: "resolved", supersededBy: "wiki/learning/next.md" },
+      { stem: "dup", title: "重复卡", status: "evergreen", conflict: "none", supersededBy: null },
+      { stem: "next", title: "新卡", status: "evergreen", conflict: "open", supersededBy: null },
+    ];
+    const conflicts = [
+      { id: "c-1", status: "resolved" as const, decision: "keep" as const, existingPath: "wiki/learning/dup.md", candidatePath: "wiki/learning/next.md" },
+      { id: "c-2", status: "open" as const, existingPath: "wiki/learning/next.md", candidatePath: null },
+    ];
+
+    const report = auditSupersedeChain(cards, conflicts);
+    assert.equal(report.openConflicts, 1);
+    assert.equal(report.resolvedConflicts, 1);
+    assert.equal(report.deprecatedCards, 1);
+    assert.deepEqual(report.issues, []);
   });
 });

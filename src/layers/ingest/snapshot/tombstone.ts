@@ -2,7 +2,7 @@
  * 墓碑账本运行时纯函数：以轻量指纹阻断放弃编译/低质素材重复入库。
  */
 
-import { sift, tryit } from "radash";
+import { tryit } from "radash";
 
 export interface TombstoneRecord {
   readonly identifier: string;
@@ -44,13 +44,21 @@ export function cleanUrlKey(rawUrl?: string): string | null {
 
 /** 由记录数组构建极速内存检索索引 */
 export function buildTombstoneIndex(records: ReadonlyArray<TombstoneRecord>): TombstoneIndex {
-  return Object.freeze({
-    records,
-    urlSet: new Set(sift(records.map((record) => cleanUrlKey(record.sourceUrl)))),
-    hashSet: new Set(sift(records.map((record) => record.sha256))),
-    idSet: new Set(sift(records.flatMap((record) => [record.identifier, record.externalId]))),
-    titleSet: new Set(sift(records.map((record) => record.title))),
-  });
+  const urlSet = new Set<string>();
+  const hashSet = new Set<string>();
+  const idSet = new Set<string>();
+  const titleSet = new Set<string>();
+
+  for (const record of records) {
+    const cleanedUrl = cleanUrlKey(record.sourceUrl);
+    if (cleanedUrl) urlSet.add(cleanedUrl);
+    if (record.sha256) hashSet.add(record.sha256);
+    if (record.identifier) idSet.add(record.identifier);
+    if (record.externalId) idSet.add(record.externalId);
+    if (record.title) titleSet.add(record.title);
+  }
+
+  return Object.freeze({ records, urlSet, hashSet, idSet, titleSet });
 }
 
 interface HitRule {

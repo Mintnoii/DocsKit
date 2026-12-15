@@ -74,25 +74,26 @@ function mapCharOffsetsToTokenRange(
   charEnd: number,
   tokens: readonly string[]
 ): [number, number] | null {
-  const { spans } = tokens.reduce<{
-    cursor: number;
-    spans: { index: number; start: number; end: number }[];
-  }>(
-    (acc, rawTok, index) => {
-      if (SPECIAL_TOKENS.has(rawTok)) return acc;
-      // 正则 `/^##/` 剥离 WordPiece 子词前缀标记，计算纯字符跨度
-      const length = rawTok.replace(/^##/, "").length;
-      const span = { index, start: acc.cursor, end: acc.cursor + length };
-      return { cursor: span.end, spans: [...acc.spans, span] };
-    },
-    { cursor: 0, spans: [] }
-  );
+  let cursor = 0;
+  let firstIdx = -1;
+  let lastIdx = -1;
+  for (let index = 0; index < tokens.length; index++) {
+    const rawTok = tokens[index];
+    if (SPECIAL_TOKENS.has(rawTok)) continue;
+    // 正则 `/^##/` 剥离 WordPiece 子词前缀标记，计算纯字符跨度
+    const length = rawTok.replace(/^##/, "").length;
+    const start = cursor;
+    const end = cursor + length;
+    cursor = end;
+    if (end > charStart && start < charEnd) {
+      if (firstIdx === -1) firstIdx = index;
+      lastIdx = index;
+    }
+  }
 
-  const covered = spans.filter((span) => span.end > charStart && span.start < charEnd);
-  if (covered.length === 0) return null;
-  const from = covered[0].index;
-  const to = covered[covered.length - 1].index + 1;
-  return [from, Math.max(from + 1, Math.min(to, tokens.length))];
+  if (firstIdx === -1) return null;
+  const to = lastIdx + 1;
+  return [firstIdx, Math.max(firstIdx + 1, Math.min(to, tokens.length))];
 }
 
 /** 对指定 Token 区间做均值池化（数值内核保留紧凑循环以保证吞吐） */
@@ -100,21 +101,34 @@ function poolTokens(
   data: Float32Array,
   hiddenDim: number,
   seqLen: number,
-  tokens: readonly string[],
-  range: readonly number[]
+  tokens: readonly string[] | null,
+  from: number,
+  to: number
 ): { mean: number[]; count: number } {
+  const start = Math.max(0, from);
+  const end = Math.min(to, seqLen);
+  const sum = new Float64Array(hiddenDim);
   let count = 0;
-  const sum = range.reduce<Float64Array>((acc, t) => {
-    if (t >= seqLen || SPECIAL_TOKENS.has(tokens[t])) return acc;
+
+  for (let t = start; t < end; t++) {
+    if (tokens && SPECIAL_TOKENS.has(tokens[t])) continue;
     count++;
     const offset = t * hiddenDim;
-    return Float64Array.from(acc, (value, d) => value + data[offset + d]);
-  }, new Float64Array(hiddenDim));
+    for (let d = 0; d < hiddenDim; d++) {
+      sum[d] += data[offset + d];
+    }
+  }
 
-  return {
-    count,
-    mean: count > 0 ? [...sum].map((value) => value / count) : new Array<number>(hiddenDim).fill(0),
-  };
+  const mean = new Array<number>(hiddenDim);
+  if (count > 0) {
+    for (let d = 0; d < hiddenDim; d++) {
+      mean[d] = sum[d] / count;
+    }
+  } else {
+    mean.fill(0);
+  }
+
+  return { count, mean };
 }
 
 /** 对单段文本独立编码并做均值池化（溢出窗口章节的退路） */
@@ -128,13 +142,7 @@ async function encodeStandalone(
   const state = outputs.last_hidden_state;
   const [_batch, seqLen, hiddenDim] = state.dims;
   const tokens = tokenizer.model.convert_ids_to_tokens(Array.from(inputs.input_ids.data));
-  const { mean } = poolTokens(
-    state.data,
-    hiddenDim,
-    seqLen,
-    tokens,
-    Array.from({ length: seqLen }, (_, idx) => idx)
-  );
+  const { mean } = poolTokens(state.data, hiddenDim, seqLen, tokens, 0, seqLen);
   return normalizeVector(mean);
 }
 
@@ -161,8 +169,7 @@ export async function computeLateChunking(
   const [_batch, seqLen, hiddenDim] = lastHiddenState.dims;
   const tensorData = lastHiddenState.data;
 
-  const allTokens = Array.from({ length: seqLen }, (_, idx) => idx);
-  const { mean: globalMean } = poolTokens(tensorData, hiddenDim, seqLen, tokens, allTokens);
+  const { mean: globalMean } = poolTokens(tensorData, hiddenDim, seqLen, tokens, 0, seqLen);
   const docVector = normalizeVector(globalMean);
 
   let overflowCount = 0;
@@ -173,8 +180,7 @@ export async function computeLateChunking(
 
       if (range) {
         const [tFrom, tTo] = range;
-        const tokenRange = Array.from({ length: tTo - tFrom }, (_, idx) => tFrom + idx);
-        const pooled = poolTokens(tensorData, hiddenDim, seqLen, tokens, tokenRange);
+        const pooled = poolTokens(tensorData, hiddenDim, seqLen, tokens, tFrom, tTo);
         return {
           anchor: section.anchor,
           title: section.title,
@@ -224,13 +230,7 @@ export async function locateTopSectionsWithLateChunking(
   const qState = queryOutputs.last_hidden_state;
   const [_b, qSeqLen, qHiddenDim] = qState.dims;
 
-  const { mean: queryMean } = poolTokens(
-    qState.data,
-    qHiddenDim,
-    qSeqLen,
-    new Array<string>(qSeqLen).fill(""),
-    Array.from({ length: qSeqLen }, (_, idx) => idx)
-  );
+  const { mean: queryMean } = poolTokens(qState.data, qHiddenDim, qSeqLen, null, 0, qSeqLen);
   const queryVector = normalizeVector(queryMean);
 
   const { chunks } = await computeLateChunking(docText, sections);

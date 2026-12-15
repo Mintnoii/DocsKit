@@ -1,8 +1,8 @@
-import { computeMarkdownBodyHash } from "../../../foundation/hash";
+import { computeContentHash, computeMarkdownBodyHash } from "../../../foundation/hash";
 import { normalizeMarkdownContent } from "../../ingest/ast/normalize";
 import { distillMarkdownContent } from "../../ingest/ast/distiller";
 import { diffDocumentSections, applySectionPatch } from "../patch/section-patcher";
-import { checkHumanLock } from "../../../foundation/guard";
+import { isHumanLockedMeta } from "../../../foundation/guard";
 import { parseMarkdownSafely, stringifyMarkdownSafely } from "../../../contracts/markdown";
 import type { CompileMode, PipelineOptions, PipelineResult, PipelineTexts } from "./options";
 
@@ -69,17 +69,18 @@ export async function runPipeline<TMeta extends object = Record<string, unknown>
 
   const normalized = normalizeMarkdownContent(rawInput, { extractAttachments, transformLink, texts: texts?.normalize });
 
+  const parsedExisting = existingContent ? parseMarkdownSafely(existingContent) : undefined;
+
   // 门禁 A：人工锁阻断
-  if (humanLock && existingContent && checkHumanLock(existingContent)) {
-    const { data, content } = parseMarkdownSafely(existingContent);
+  if (humanLock && existingContent && parsedExisting && isHumanLockedMeta(parsedExisting.data)) {
     return {
       action: "SKIPPED_HUMAN_LOCK",
       skipped: true,
       skipReason: "LOCKED_BY_HUMAN",
-      content: content.trim(),
+      content: parsedExisting.body,
       fullMarkdown: existingContent,
-      bodyHash: computeMarkdownBodyHash(existingContent),
-      frontmatter: data as TMeta,
+      bodyHash: parsedExisting.body ? computeContentHash(parsedExisting.body) : null,
+      frontmatter: parsedExisting.data as TMeta,
       attachments: [],
     };
   }
@@ -109,8 +110,8 @@ export async function runPipeline<TMeta extends object = Record<string, unknown>
   });
 
   // 旧卡片元数据作为基底，新素材 frontmatter 覆盖，废弃声明最后并入
-  const existingMeta = compileMode === "patch" && existingContent
-    ? parseMarkdownSafely(existingContent).data
+  const existingMeta = compileMode === "patch" && parsedExisting
+    ? parsedExisting.data
     : {};
   const baseData = {
     ...(compileMode === "distill" && modeling ? { modeling } : {}),

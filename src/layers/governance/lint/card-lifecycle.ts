@@ -4,7 +4,12 @@
  */
 
 import { sift, sort } from "radash";
-import { computeBigramDiceSimilarity, computeNormalizedDotProduct } from "../../../foundation/numeric";
+import {
+  buildBigramProfile,
+  computeBigramProfileDice,
+  computeNormalizedDotProduct,
+  type BigramProfile,
+} from "../../../foundation/numeric";
 import { POLICY } from "../../../contracts/policy";
 
 export interface CardLifecycleItem {
@@ -45,33 +50,38 @@ export type StaleMetabolismCandidate = StaleCardCandidate;
 /** @deprecated 使用 CardLifecycleReport */
 export type MetabolismAnalysisResult = CardLifecycleReport;
 
-interface CardPair {
-  readonly a: CardLifecycleItem;
-  readonly b: CardLifecycleItem;
-}
-
-const similarityOf = ({ a, b }: CardPair): { readonly similarity: number; readonly mode: string } =>
-  a.vector && b.vector && a.vector.length > 0 && b.vector.length > 0
-    ? { similarity: computeNormalizedDotProduct(a.vector, b.vector), mode: "vector" }
-    : { similarity: computeBigramDiceSimilarity(a.title, b.title), mode: "title_bigram" };
-
 /** 排查内容高度重复的卡片对 */
 export function findHighSimilarityCardPairs(
   cards: readonly CardLifecycleItem[],
   options?: { readonly similarityThreshold?: number }
 ): HighSimilarityCardPair[] {
   const { similarityThreshold = POLICY.lifecycle.similarityThreshold } = options ?? {};
+  const precision = POLICY.lifecycle.scorePrecision;
+  const bigramProfiles = new Array<BigramProfile | undefined>(cards.length);
+  const getBigramProfile = (index: number): BigramProfile =>
+    (bigramProfiles[index] ??= buildBigramProfile(cards[index].title));
 
-  const pairs = cards
-    .flatMap((a, idx) => cards.slice(idx + 1).map((b): CardPair => ({ a, b })))
-    .map((pair) => ({ pair, ...similarityOf(pair) }))
-    .filter(({ similarity }) => similarity >= similarityThreshold)
-    .map(({ pair, similarity }) => ({
-      cardA: pair.a.title,
-      cardB: pair.b.title,
-      similarity: Number(similarity.toFixed(POLICY.lifecycle.scorePrecision)),
-      advisory: "high_similarity",
-    }));
+  const pairs: HighSimilarityCardPair[] = [];
+  for (let i = 0; i < cards.length; i++) {
+    const a = cards[i];
+    const aVec = a.vector && a.vector.length > 0 ? a.vector : undefined;
+    for (let j = i + 1; j < cards.length; j++) {
+      const b = cards[j];
+      const bVec = b.vector && b.vector.length > 0 ? b.vector : undefined;
+      const similarity = aVec && bVec
+        ? computeNormalizedDotProduct(aVec, bVec)
+        : computeBigramProfileDice(getBigramProfile(i), getBigramProfile(j));
+
+      if (similarity >= similarityThreshold) {
+        pairs.push({
+          cardA: a.title,
+          cardB: b.title,
+          similarity: Number(similarity.toFixed(precision)),
+          advisory: "high_similarity",
+        });
+      }
+    }
+  }
 
   return sort(pairs, (pair) => pair.similarity, true);
 }

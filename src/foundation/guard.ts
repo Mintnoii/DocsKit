@@ -8,11 +8,15 @@ import { parseMarkdownSafely } from "../contracts/markdown";
 export const DEFAULT_PROTECTED_PATTERNS = ["**/_raw/**", "_raw/**"];
 export const DEFAULT_BLOCK_REASON = "protected_path_write_blocked";
 
+/** 基于已解析 Frontmatter 判定人工权威锁标记 */
+export const isHumanLockedMeta = (data: Readonly<Record<string, unknown>>): boolean =>
+  data.lock === "human" || data.locked === true;
+
 /** 人工权威锁标记（lock: human / locked: true）阻断自动覆写 */
 export function checkHumanLock(markdownContent: string): boolean {
   if (!markdownContent) return false;
   const { data } = parseMarkdownSafely(markdownContent);
-  return data.lock === "human" || data.locked === true;
+  return isHumanLockedMeta(data);
 }
 
 /** 基于 picomatch Glob 判定路径是否命中受保护目录 */

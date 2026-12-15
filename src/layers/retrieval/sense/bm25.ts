@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { POLICY } from "../../../contracts/policy";
-import { group, sort, sum } from "radash";
+import { sort } from "radash";
 
 export interface BM25Doc {
   id: string;
@@ -30,6 +30,7 @@ export class BM25Engine {
   private readonly docs = new Map<string, BM25Doc>();
   private readonly invertedIndex = new Map<string, Map<string, number>>();
   private readonly idfCache = new Map<string, number>();
+  private totalDocLength = 0;
   private avgdl = 0;
   private docCount = 0;
 
@@ -59,23 +60,36 @@ export class BM25Engine {
 
   /** 往倒排索引添加文档，计算词频并累加文档长度与倒排表 */
   public addDocument(id: string, text: string, titleWeightBoost = 1): void {
+    const prev = this.docs.get(id);
+    if (prev) {
+      this.totalDocLength -= prev.length;
+      for (const term of prev.tokens) {
+        const posting = this.invertedIndex.get(term);
+        if (!posting) continue;
+        posting.delete(id);
+        if (posting.size === 0) this.invertedIndex.delete(term);
+      }
+    }
+
     const tokens = this.tokenize(text);
     this.docs.set(id, { id, tokens, length: tokens.length });
 
-    const termFreq = tokens.reduce<Map<string, number>>(
-      (acc, term) => acc.set(term, (acc.get(term) ?? 0) + titleWeightBoost),
-      new Map()
-    );
-    [...termFreq].forEach(([term, freq]) => {
-      const posting = this.invertedIndex.get(term) ?? new Map<string, number>();
+    const termFreq = new Map<string, number>();
+    for (const term of tokens) {
+      termFreq.set(term, (termFreq.get(term) ?? 0) + titleWeightBoost);
+    }
+    for (const [term, freq] of termFreq) {
+      let posting = this.invertedIndex.get(term);
+      if (!posting) {
+        posting = new Map<string, number>();
+        this.invertedIndex.set(term, posting);
+      }
       posting.set(id, freq);
-      this.invertedIndex.set(term, posting);
-    });
+    }
 
-    this.docCount++;
-    this.avgdl = this.docCount > 0
-      ? sum([...this.docs.values()], (doc) => doc.length) / this.docCount
-      : 0;
+    this.totalDocLength += tokens.length;
+    this.docCount = this.docs.size;
+    this.avgdl = this.docCount > 0 ? this.totalDocLength / this.docCount : 0;
     this.idfCache.clear();
   }
 
@@ -93,22 +107,23 @@ export class BM25Engine {
 
   /** 执行 BM25 检索评分：累加命中 Token 的 IDF 权重并结合文档长度归一，按分数降序截取 */
   public search(query: string, limit: number = POLICY.sense.bm25Limit): Array<{ id: string; score: number }> {
-    const scored = this.tokenize(query).flatMap((term) => {
+    const scores = new Map<string, number>();
+    const avgdl = this.avgdl || 1;
+    for (const term of this.tokenize(query)) {
       const posting = this.invertedIndex.get(term);
-      if (!posting) return [];
+      if (!posting) continue;
 
       const idf = this.getIDF(term);
-      return [...posting].map(([docId, freq]) => {
+      for (const [docId, freq] of posting) {
         const doc = this.docs.get(docId);
         assert(doc, "bm25_doc_missing");
-        const denominator = freq + this.k1 * (1 - this.b + this.b * (doc.length / (this.avgdl || 1)));
-        return { id: docId, score: idf * ((freq * (this.k1 + 1)) / denominator) };
-      });
-    });
+        const denominator = freq + this.k1 * (1 - this.b + this.b * (doc.length / avgdl));
+        const termScore = idf * ((freq * (this.k1 + 1)) / denominator);
+        scores.set(docId, (scores.get(docId) ?? 0) + termScore);
+      }
+    }
 
-    const ranked = Object.entries(group(scored, (entry) => entry.id))
-      .map(([id, entries]) => ({ id, score: sum(entries ?? [], (entry) => entry.score) }));
-
+    const ranked = Array.from(scores, ([id, score]) => ({ id, score }));
     return sort(ranked, (entry) => entry.score, true).slice(0, limit);
   }
 
@@ -139,11 +154,16 @@ export class BM25Engine {
     this.invertedIndex.clear();
     this.idfCache.clear();
 
-    serialized.docs.forEach(([id, doc]) => this.docs.set(id, doc));
-    serialized.invertedIndex.forEach(([term, postings]) => {
+    let totalDocLength = 0;
+    for (const [id, doc] of serialized.docs) {
+      this.docs.set(id, doc);
+      totalDocLength += doc.length;
+    }
+    for (const [term, postings] of serialized.invertedIndex) {
       this.invertedIndex.set(term, new Map(postings));
-    });
+    }
 
+    this.totalDocLength = totalDocLength;
     this.avgdl = serialized.avgdl;
     this.docCount = serialized.docCount;
   }

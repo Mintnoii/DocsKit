@@ -22,19 +22,31 @@ export interface ParsedMarkdownResult<T = Record<string, unknown>> {
   readonly body: string;
 }
 
+const COLLAPSE_WS_RE = /[\s\u3000]+/gu;
+const H2_SPLIT_RE = /\n(?=##\s)/;
+const WIKILINK_TARGET_RE = /\[\[([^\]|]+)(?:\|[^\]]*)?\]\]/g;
+const MD_EXT_SUFFIX_RE = /\.md$/;
+const LATEX_INLINE_RE = /\$[^$]+\$/g;
+const HEADING_1_2_RE = /^#{1,2}\s+(.+)/m;
+const TAG_TOKEN_RE = /#[^\s#]+/gu;
+const READABLE_TAG_RE = /#+[\w\u4e00-\u9fa5]+/gu;
+const HASH_CHAR_RE = /#/gu;
+const CELL_NEWLINE_RE = /\r?\n/g;
+const CELL_PIPE_RE = /\|/g;
+
 /** 本地标准短日期 (YYYY-MM-DD，sv-SE 无时区污染) */
 export const localIsoDate = (): string => new Date().toLocaleDateString("sv-SE");
 
 /** 抹平 CRLF 与老式 CR 为 LF，保证跨平台正文指纹零漂移 */
 export const normalizeLf = (text: string): string =>
-  text.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
+  text.includes("\r") ? text.replaceAll("\r\n", "\n").replaceAll("\r", "\n") : text;
 
 /** 跨平台行切分，换行归一先于切片 */
 export const splitLines = (text: string): readonly string[] => normalizeLf(text).split("\n");
 
 /** 连续空白与全角空格收敛成单个空格，首尾去掉（正则 `/[\\s\\u3000]+/gu` 匹配 ASCII 空白与全角空格） */
 export const collapseWhitespace = (text: string): string =>
-  text.replace(/[\s\u3000]+/gu, " ").trim();
+  text.replace(COLLAPSE_WS_RE, " ").trim();
 
 /** 去掉 Markdown 扩展名，大小写不敏感，不是路径切片 */
 export const stripMarkdownExtension = (text: string): string => {
@@ -95,10 +107,11 @@ export async function readMarkdownFile<T = Record<string, unknown>>(
 }
 
 // 正则 `/\n(?=##\s)/` 基于前瞻断言按二级标题行切分章节块，保留 ## 标记
-const splitH2Blocks = (markdown: string): readonly string[] => normalizeLf(markdown).split(/\n(?=##\s)/);
+const splitH2Blocks = (markdown: string): readonly string[] => normalizeLf(markdown).split(H2_SPLIT_RE);
 // 仅匹配第一行标题是否包含目标关键词，避免章节内部正文词汇误伤判定
 const isH2Block = (block: string, keyword: string): boolean => {
-  const firstLine = block.split("\n")[0] ?? "";
+  const nl = block.indexOf("\n");
+  const firstLine = nl === -1 ? block : block.slice(0, nl);
   return firstLine.startsWith("## ") && firstLine.includes(keyword);
 };
 
@@ -112,15 +125,17 @@ export function extractSection(markdown: string, targetKeyword: string): string 
   return splitH2Blocks(markdown).find((block) => isH2Block(block, targetKeyword)) ?? "";
 }
 
-// 正则 `/\[\[([^\]|]+)(?:\|[^\]]*)?\]\]/g` 提取 Markdown 双链 `[[target]]` 或 `[[target|alias]]` 的核心目标名
-const wikilinkTargets = (markdown: string): readonly string[] =>
-  [...markdown.matchAll(/\[\[([^\]|]+)(?:\|[^\]]*)?\]\]/g)].map(([, raw]) => raw.trim());
-
 /** 判断文档是否包含指向目标词条的 [[双链]]（支持别名管道符与 .md 后缀） */
 export function hasWikiLink(markdown: string, relPath: string): boolean {
-  // 正则 `/\.md$/` 剥离尾部 .md 扩展名，获得纯文件名词条名
-  const stem = relPath.replace(/\.md$/, "");
-  return wikilinkTargets(markdown).some((target) => target === relPath || target === stem);
+  if (!markdown.includes("[[")) return false;
+  const stem = relPath.replace(MD_EXT_SUFFIX_RE, "");
+  WIKILINK_TARGET_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = WIKILINK_TARGET_RE.exec(markdown)) !== null) {
+    const target = match[1].trim();
+    if (target === relPath || target === stem) return true;
+  }
+  return false;
 }
 
 /** 判断指定章节（缺省回退信源相关常见标题）是否已收录该信源双链 */
@@ -129,9 +144,16 @@ export function hasSourceLink(
   relPath: string,
   sectionKeywords: readonly string[] | string = ["sources", "关联信源", "信源"]
 ): boolean {
-  const keywords = Array.isArray(sectionKeywords) ? sectionKeywords : [sectionKeywords];
-  const section = keywords.map((kw) => extractSection(markdown, kw)).find((s) => s.length > 0);
-  return hasWikiLink(section || markdown, relPath);
+  const keywords = isArray(sectionKeywords) ? sectionKeywords : [sectionKeywords];
+  let matchedSection = "";
+  for (const kw of keywords) {
+    const section = extractSection(markdown, kw);
+    if (section.length > 0) {
+      matchedSection = section;
+      break;
+    }
+  }
+  return hasWikiLink(matchedSection || markdown, relPath);
 }
 
 // 匹配非标准 LaTeX 数学行内符号（如 `$\neq$`, `$\le$` 等），统一映射转义为干净 Unicode 符号
@@ -150,7 +172,7 @@ const LATEX_UNICODE: Readonly<Record<string, string>> = Object.freeze({
  * 正则 `/\$[^$]+\$/g` 捕获以单个美元符号包围的行内公式片段
  */
 export function sanitizeLatexToUnicode(src: string): string {
-  return src.replace(/\$[^$]+\$/g, (token) => LATEX_UNICODE[token] ?? token);
+  return src.replace(LATEX_INLINE_RE, (token) => LATEX_UNICODE[token] ?? token);
 }
 
 /** 提取首选标题：Frontmatter title > H1 > H2 > 回退值 */
@@ -161,14 +183,14 @@ export function extractDocumentTitle(
 ): string {
   if (isString(metaTitle) && metaTitle.trim()) return metaTitle.trim();
   // 正则 `/^#{1,2}\s+(.+)/m` 提取首个 1 级或 2 级 Markdown 标题
-  const heading = body.match(/^#{1,2}\s+(.+)/m);
+  const heading = body.match(HEADING_1_2_RE);
   return heading?.[1].trim() ?? fallbackTitle;
 }
 
 /** 标题降噪：剥离话题标签、压平空白、超长截断 */
 export function condenseTitle(rawTitle: string, maxLen = POLICY.text.condenseMaxLen): string {
   // 正则 `/#+[^\s#]+/gu` 剥离类似 `#话题` 的标签文本
-  const stripped = collapseWhitespace(rawTitle.replace(/#[^\s#]+/gu, ""));
+  const stripped = collapseWhitespace(rawTitle.replace(TAG_TOKEN_RE, ""));
   const base = stripped || rawTitle.trim();
   return base.length > maxLen ? `${base.slice(0, maxLen)}…` : base;
 }
@@ -179,8 +201,8 @@ export function condenseTitle(rawTitle: string, maxLen = POLICY.text.condenseMax
  */
 export const normalizeReadableTitle = (rawTitle: string, fallback = NEUTRAL_LABELS.untitled): string => {
   // 正则 `/#+[\w\u4e00-\u9fa5]+/gu` 剥离带词条的话题标签，`/#/gu` 剥离孤立残存的井号
-  const withoutTags = collapseWhitespace(rawTitle.replace(/#+[\w\u4e00-\u9fa5]+/gu, " ").replace(/#/gu, " "));
-  const stripped = collapseWhitespace(rawTitle.replace(/#/gu, " "));
+  const withoutTags = collapseWhitespace(rawTitle.replace(READABLE_TAG_RE, " ").replace(HASH_CHAR_RE, " "));
+  const stripped = collapseWhitespace(rawTitle.replace(HASH_CHAR_RE, " "));
   return withoutTags || stripped || fallback;
 };
 
@@ -202,8 +224,7 @@ export function renderMarkdownTable(options: MarkdownTableOptions): string {
   const dataLines = rows.map((row) => {
     const cells = headers.map((_, idx) => {
       const val = row[idx];
-      // 单元格换行转空格（`/\r?\n/g`），管道符转义为 `\|`（`/\|/g`），避免破坏 Markdown 表格行列结构
-      return val === null || val === undefined ? "" : String(val).replace(/\r?\n/g, " ").replace(/\|/g, "\\|");
+      return val === null || val === undefined || val === "" ? "" : String(val).replace(CELL_NEWLINE_RE, " ").replace(CELL_PIPE_RE, "\\|");
     });
     return `| ${cells.join(" | ")} |`;
   });

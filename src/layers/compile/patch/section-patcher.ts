@@ -3,38 +3,14 @@
  * 诊断文案与废弃声明模板由 SectionTexts 注入，节点位置走 ast/position 契约。
  */
 
-import assert from "node:assert/strict";
-import { createRequire } from "node:module";
 import { first, sift } from "radash";
 import type { Heading } from "mdast";
 import { parseMarkdownSafely } from "../../../contracts/markdown";
 import { POLICY } from "../../../contracts/policy";
+import { mdastDeps } from "../../ingest/ast/mdast";
 import { offsetOf, positioned } from "../../ingest/ast/position";
 import type { SectionTexts } from "../../../contracts/texts";
 import { DEFAULT_SECTION_POLICY, type SectionPolicy } from "../../../contracts/section-policy";
-
-interface MdastDeps {
-  readonly fromMarkdown: typeof import("mdast-util-from-markdown").fromMarkdown;
-  readonly gfmFromMarkdown: typeof import("mdast-util-gfm").gfmFromMarkdown;
-  readonly gfm: typeof import("micromark-extension-gfm").gfm;
-  readonly selectAll: typeof import("unist-util-select").selectAll;
-}
-
-const MDAST_CACHE = new Map<string, MdastDeps>();
-
-const mdastDeps = (): MdastDeps => {
-  const hit = MDAST_CACHE.get("mdast");
-  if (hit) return hit;
-  const req = createRequire(import.meta.url);
-  const loaded: MdastDeps = {
-    fromMarkdown: req("mdast-util-from-markdown").fromMarkdown,
-    gfmFromMarkdown: req("mdast-util-gfm").gfmFromMarkdown,
-    gfm: req("micromark-extension-gfm").gfm,
-    selectAll: req("unist-util-select").selectAll,
-  };
-  MDAST_CACHE.set("mdast", loaded);
-  return loaded;
-};
 
 const SELECTORS = Object.freeze({ heading: "heading" });
 
@@ -109,8 +85,9 @@ export function parseSections(
     mdastExtensions: [gfmFromMarkdown()],
   });
   // 章节边界层级由策略给出，默认 H2 与 H3
+  const headingLevels = new Set<number>(policy.headingLevels);
   const headings = positioned(selectAll(SELECTORS.heading, tree) as Heading[])
-    .filter((heading) => policy.headingLevels.some((level) => level === heading.depth));
+    .filter((heading) => headingLevels.has(heading.depth));
 
   const firstHeading = first(headings);
   const introEnd = firstHeading ? offsetOf(firstHeading.position.start) : body.length;
@@ -148,29 +125,30 @@ export function diffDocumentSections(
   const newMap = asMap(newSections);
   const oldMap = asMap(oldSections);
 
-  const removed = oldSections
-    .filter((section) => !isIntro(section.title, texts, policy) && !newMap.has(section.title))
-    .map((section): SectionDiffItem => ({
-      title: section.title,
-      type: "DEPRECATED",
-      oldContent: section.content,
-      details: texts.details.removed(section.title),
-    }));
+  const removed: SectionDiffItem[] = [];
+  const changed: SectionDiffItem[] = [];
 
-  const changed = oldSections
-    .filter((section) => !isIntro(section.title, texts, policy) && newMap.has(section.title))
-    .map((section) => {
-      const incoming = newMap.get(section.title);
-      assert(incoming, "section_map_missing");
-      return { section, incoming };
-    })
-    .filter(({ section, incoming }) => compact(section.content) !== compact(incoming.content))
-    .map(({ section, incoming }): SectionDiffItem => {
-      const incomingApis = apiNamesOf(incoming.content);
-      const removedApis = policy.detectRemovedApis
-        ? apiNamesOf(section.content).filter((api) => !incomingApis.includes(api))
-        : [];
-      return removedApis.length > 0
+  for (const section of oldSections) {
+    if (isIntro(section.title, texts, policy)) continue;
+    const incoming = newMap.get(section.title);
+    if (!incoming) {
+      removed.push({
+        title: section.title,
+        type: "DEPRECATED",
+        oldContent: section.content,
+        details: texts.details.removed(section.title),
+      });
+      continue;
+    }
+    if (compact(section.content) === compact(incoming.content)) continue;
+
+    let removedApis: readonly string[] = [];
+    if (policy.detectRemovedApis) {
+      const incomingApis = new Set(apiNamesOf(incoming.content));
+      removedApis = apiNamesOf(section.content).filter((api) => !incomingApis.has(api));
+    }
+    changed.push(
+      removedApis.length > 0
         ? {
             title: section.title,
             type: "DEPRECATED",
@@ -184,22 +162,27 @@ export function diffDocumentSections(
             oldContent: section.content,
             newContent: incoming.content,
             details: texts.details.changed,
-          };
-    });
+          }
+    );
+  }
 
-  const added = newSections
-    .filter((section) => !isIntro(section.title, texts, policy) && !oldMap.has(section.title))
-    .map((section): SectionDiffItem => ({
-      title: section.title,
-      type: "ADDED",
-      newContent: section.content,
-      details: texts.details.added(section.title),
-    }));
+  const added: SectionDiffItem[] = [];
+  for (const section of newSections) {
+    if (!isIntro(section.title, texts, policy) && !oldMap.has(section.title)) {
+      added.push({
+        title: section.title,
+        type: "ADDED",
+        newContent: section.content,
+        details: texts.details.added(section.title),
+      });
+    }
+  }
 
   const modifiedSections = [...removed, ...changed, ...added];
-  const deprecatedDetails = modifiedSections
-    .filter((item) => item.type === "DEPRECATED")
-    .map((item) => item.details);
+  const deprecatedDetails: string[] = [];
+  for (const item of modifiedSections) {
+    if (item.type === "DEPRECATED") deprecatedDetails.push(item.details);
+  }
 
   return {
     action: modifiedSections.length === 0 ? "NO_OP" : "PATCH_SECTIONS",
