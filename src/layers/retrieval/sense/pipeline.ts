@@ -6,7 +6,7 @@ import {
   buildNgramProfile,
   computeQueryProjectedNgramSimilarity,
 } from "../../../foundation/numeric";
-import { rrfFuseScores } from "./rrf";
+import { rrfFuseScores, rrfFuseWeightedScores } from "./rrf";
 import { createReranker, type RerankConfig, type RerankOutput } from "./reranker";
 
 export interface HybridSearchableDocument {
@@ -35,12 +35,26 @@ export interface HybridRankResult {
   rerankScore?: number;
 }
 
+/** 单路加权召回通道输入 */
+export interface HybridRankingChannel {
+  /** 该通道已按相关性降序排列的文档得分列表 */
+  readonly results: ReadonlyArray<{ id: string; score: number }>;
+  /** 该通道在加权 RRF 中的投票权重，默认 1.0 */
+  readonly weight?: number;
+  /** 通道最低有效得分阈值，低于此分数不计入排名，默认 0 */
+  readonly minScore?: number;
+}
+
 export interface HybridRankingPipelineOptions {
   rrfK?: number;
   candidateLimit?: number;
   rerank?: RerankConfig;
   /** rerank 结果缓存开关，默认开启 */
   rerankCache?: boolean;
+  /** 可选多路加权排名输入；未传或为空时走默认 BM25 + 向量双路逻辑 */
+  channels?: readonly HybridRankingChannel[];
+  /** 可选精确锚点文档 ID 列表，在 RRF 截断前物理并入候选池并去重保序 */
+  protectedDocIds?: readonly string[];
 }
 
 const BM25_MIN_SCORE = POLICY.sense.bm25MinScore;
@@ -116,18 +130,66 @@ const ranksOf = (
 ): Map<string, number> =>
   new Map(results.flatMap((res, rank) => (res.score >= minScore ? [[res.id, rank + 1] as const] : [])));
 
-/** 只重排前 rerankLimit 条，尾部保持 RRF 原序 */
+/** 只重排指定候选子集，其余尾部保持 RRF 原序且不重复 */
 const reorderByRerank = (
   items: readonly HybridRankResult[],
   scores: ReadonlyArray<{ id: string; score: number }>,
-  rerankLimit: number
+  rerankTargets: readonly HybridRankResult[]
 ): HybridRankResult[] => {
   const scoreMap = new Map(scores.map((item) => [item.id, item.score]));
-  const head = items.slice(0, rerankLimit).map((item) => ({ ...item, rerankScore: scoreMap.get(item.id) }));
-  return [...sort(head, (item) => item.rerankScore ?? 0, true), ...items.slice(rerankLimit)];
+  const targetIds = new Set(rerankTargets.map((item) => item.id));
+  const head = rerankTargets.map((item) => ({ ...item, rerankScore: scoreMap.get(item.id) }));
+  const tail = items.filter((item) => !targetIds.has(item.id));
+  return [...sort(head, (item) => item.rerankScore ?? 0, true), ...tail];
 };
 
-/** 通用多路召回融合与重排管道 (SIGIR RRF + 可选 Cross-Encoder Rerank) */
+/** 在候选截断前物理并入精确锚点文档并去重保序 */
+const applyProtectedSlots = (
+  ranked: readonly HybridRankResult[],
+  protectedIds: readonly string[],
+  fusedMap: ReadonlyMap<string, HybridRankResult>,
+  bm25Ranks: ReadonlyMap<string, number>,
+  vectorRanks: ReadonlyMap<string, number>,
+  cap: number
+): HybridRankResult[] => {
+  if (protectedIds.length === 0 || cap <= 0) {
+    return ranked.slice(0, cap);
+  }
+
+  const base = ranked.slice(0, cap);
+  const baseIds = new Set(base.map((item) => item.id));
+  const missingIds = protectedIds.filter((id) => !baseIds.has(id));
+  if (missingIds.length === 0) {
+    return base;
+  }
+
+  const rankedMap = new Map(ranked.map((item) => [item.id, item]));
+  const missingItems = missingIds.map(
+    (id) =>
+      rankedMap.get(id) ??
+      fusedMap.get(id) ?? {
+        id,
+        rrfScore: 0,
+        bm25Rank: bm25Ranks.get(id),
+        vectorRank: vectorRanks.get(id),
+      }
+  );
+
+  const protectedSet = new Set(protectedIds);
+  const protectedInBaseCount = base.filter((item) => protectedSet.has(item.id)).length;
+  const nonProtectedQuota = Math.max(0, cap - protectedInBaseCount - missingItems.length);
+  const nonProtectedKept = new Set(
+    base
+      .filter((item) => !protectedSet.has(item.id))
+      .slice(0, nonProtectedQuota)
+      .map((item) => item.id)
+  );
+  const kept = base.filter((item) => protectedSet.has(item.id) || nonProtectedKept.has(item.id));
+
+  return [...kept, ...missingItems].slice(0, cap);
+};
+
+/** 通用多路召回融合与重排管道 (SIGIR RRF + 可选加权多路 / 保护槽位 + Cross-Encoder Rerank) */
 export async function executeHybridRankPipeline<T extends HybridSearchableDocument>(
   query: string,
   docs: readonly T[],
@@ -139,17 +201,45 @@ export async function executeHybridRankPipeline<T extends HybridSearchableDocume
   const limit = options?.candidateLimit ?? DEFAULT_LIMIT;
   const bm25Ranks = ranksOf(bm25Results, BM25_MIN_SCORE);
   const vectorRanks = ranksOf(vectorResults, VECTOR_MIN_SCORE);
+  const channels = options?.channels;
 
-  const fused = unique([...bm25Ranks.keys(), ...vectorRanks.keys()])
-    .map((id) => ({
-      id,
-      rrfScore: rrfFuseScores(bm25Ranks.get(id), vectorRanks.get(id), k),
-      bm25Rank: bm25Ranks.get(id),
-      vectorRank: vectorRanks.get(id),
-    }));
+  const fused: HybridRankResult[] =
+    channels && channels.length > 0
+      ? (() => {
+          const channelEntries = channels.map((ch) => ({
+            ranks: ranksOf(ch.results, ch.minScore ?? 0),
+            weight: ch.weight ?? 1,
+          }));
+          const weights = channelEntries.map((ch) => ch.weight);
+          return unique(channelEntries.flatMap((ch) => [...ch.ranks.keys()])).map((id) => ({
+            id,
+            rrfScore: rrfFuseWeightedScores(
+              channelEntries.map((ch) => ch.ranks.get(id)),
+              weights,
+              k
+            ),
+            bm25Rank: bm25Ranks.get(id),
+            vectorRank: vectorRanks.get(id),
+          }));
+        })()
+      : unique([...bm25Ranks.keys(), ...vectorRanks.keys()]).map((id) => ({
+          id,
+          rrfScore: rrfFuseScores(bm25Ranks.get(id), vectorRanks.get(id), k),
+          bm25Rank: bm25Ranks.get(id),
+          vectorRank: vectorRanks.get(id),
+        }));
 
-  let sortedRRF: HybridRankResult[] = sort(fused, (entry) => entry.rrfScore, true)
-    .slice(0, Math.max(limit * POLICY.sense.candidateMultiplier, POLICY.sense.minCandidatePool));
+  const fusedMap = new Map(fused.map((item) => [item.id, item]));
+  const protectedIds = unique(options?.protectedDocIds ?? []);
+  const poolSize = Math.max(limit * POLICY.sense.candidateMultiplier, POLICY.sense.minCandidatePool);
+  let sortedRRF: HybridRankResult[] = applyProtectedSlots(
+    sort(fused, (entry) => entry.rrfScore, true),
+    protectedIds,
+    fusedMap,
+    bm25Ranks,
+    vectorRanks,
+    poolSize
+  );
 
   const reranker = options?.rerank?.enabled && sortedRRF.length > 0
     ? createReranker(options.rerank)
@@ -162,7 +252,15 @@ export async function executeHybridRankPipeline<T extends HybridSearchableDocume
     // rerank.topK 真正生效：只对前 topK 条候选做 cross-encoder 精排，
     // 未入池的候选保持 RRF 原序，避免精排视野过窄拖低召回质量
     const rerankLimit = Math.min(options?.rerank?.topK ?? sortedRRF.length, sortedRRF.length);
-    const rerankItems = sortedRRF.slice(0, rerankLimit).map((item) => {
+    const rerankTargets = applyProtectedSlots(
+      sortedRRF,
+      protectedIds,
+      fusedMap,
+      bm25Ranks,
+      vectorRanks,
+      rerankLimit
+    );
+    const rerankItems = rerankTargets.map((item) => {
       const doc = docMap.get(item.id);
       return { id: item.id, text: doc ? `${doc.title}。${doc.searchBody}` : item.id };
     });
@@ -185,7 +283,7 @@ export async function executeHybridRankPipeline<T extends HybridSearchableDocume
         backend: cachedOutput.backend,
         cached: true,
       };
-      sortedRRF = reorderByRerank(sortedRRF, cachedOutput.results, rerankLimit);
+      sortedRRF = reorderByRerank(sortedRRF, cachedOutput.results, rerankTargets);
     } else {
       const [err, output] = await tryit(async () => reranker.rerank(query, rerankItems))();
       if (err || !output) {
@@ -203,7 +301,7 @@ export async function executeHybridRankPipeline<T extends HybridSearchableDocume
         };
         // 仅在模型真正生效时重排；降级分数是恒保序的假分数，排序不得参与
         if (output.applied) {
-          sortedRRF = reorderByRerank(sortedRRF, output.results, rerankLimit);
+          sortedRRF = reorderByRerank(sortedRRF, output.results, rerankTargets);
           // 只缓存模型真生效的结果，降级假分数禁止入缓存
           if (cacheEnabled) writeRerankCache(cacheKey, output);
         }
@@ -211,7 +309,9 @@ export async function executeHybridRankPipeline<T extends HybridSearchableDocume
     }
   }
 
-  return sortedRRF
-    .slice(0, limit)
-    .map((item) => (rerankState ? { ...item, rerank: rerankState } : item));
+  const finalResults = rerankState?.applied
+    ? sortedRRF.slice(0, limit)
+    : applyProtectedSlots(sortedRRF, protectedIds, fusedMap, bm25Ranks, vectorRanks, limit);
+
+  return finalResults.map((item) => (rerankState ? { ...item, rerank: rerankState } : item));
 }

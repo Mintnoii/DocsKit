@@ -18,3 +18,22 @@ export function rrfFuseScores(
 
   return sum(ranks.map((rank) => (isNumber(rank) && rank > 0 ? 1 / (k + rank) : 0)));
 }
+
+/**
+ * 加权倒数秩融合 (Weighted RRF)
+ * 按 sum(weight_i / (k + rank_i)) 计算融合分，未上榜或非正权重贡献 0
+ */
+export function rrfFuseWeightedScores(
+  ranks: readonly (number | undefined)[],
+  weights: readonly number[],
+  k: number = POLICY.sense.rrfK
+): number {
+  return sum(
+    ranks.map((rank, index) => {
+      const weight = weights[index];
+      return isNumber(rank) && rank > 0 && isNumber(weight) && weight > 0
+        ? weight / (k + rank)
+        : 0;
+    })
+  );
+}
